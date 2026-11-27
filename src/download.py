@@ -89,20 +89,34 @@ def extract_tar_stream(fileobj: BinaryIO, dest: Path) -> list[Path]:
     return written
 
 
-def merge_parts(directory: Path) -> list[Path]:
-    """남아 있는 <이름>.partN 파일을 번호 순서로 <이름> 뒤에 이어 붙이고 지운다."""
+def merge_parts(directory: Path, only: str | None = None) -> list[Path]:
+    """남아 있는 <이름>.partN 파일을 번호 순서로 <이름> 뒤에 이어 붙이고 지운다.
+
+    only 를 주면 그 이름의 part만 합친다. 번호가 빠진 part가 있으면 DownloadError.
+    """
     groups: dict[str, list[tuple[int, Path]]] = {}
     for p in directory.iterdir():
         m = _PART_RE.match(p.name)
-        if m and p.is_file():
+        if m and p.is_file() and (only is None or m["prefix"] == only):
             groups.setdefault(m["prefix"], []).append((int(m["num"]), p))
     merged: list[Path] = []
     for prefix, parts in sorted(groups.items()):
         parts.sort()
+        nums = [n for n, _ in parts]
         target = directory / prefix
         if not target.exists():
+            # 파일이 아직 없으면 part0부터 빠짐없이 있어야 한다(0, 1, 2 ...).
+            if nums != list(range(len(nums))):
+                raise DownloadError(
+                    f"{prefix}의 part 조각이 빠졌습니다: 있는 번호 {nums}. 지우고 다시 받으세요."
+                )
             parts[0][1].replace(target)  # 첫 part는 이름만 바꿔서 복사 없이 시작
             parts = parts[1:]
+        elif nums != list(range(nums[0], nums[0] + len(nums))):
+            # 이미 앞부분이 쓰여 있으면 남은 조각은 번호가 끊기지 않고 이어져야 한다.
+            raise DownloadError(
+                f"{prefix}의 part 조각 번호가 중간에 끊겼습니다: 있는 번호 {nums}. 지우고 다시 받으세요."
+            )
         with open(target, "ab") as out:
             for _, part in parts:
                 with open(part, "rb") as src:
@@ -123,6 +137,8 @@ def download_file(name: str, filekey: int, dest: Path, api_key: str, session=Non
         import requests
 
         session = requests.Session()
+    # 이전에 중간에 멈춘 찌꺼기가 있으면 먼저 지운다(없으면 아무 일도 없다).
+    _cleanup_partial(dest, name)
     url = DOWNLOAD_URL.format(dataset=DATASET_KEY)
     with session.get(
         url, params={"fileSn": filekey}, headers={"apikey": api_key}, stream=True, timeout=60
@@ -133,10 +149,11 @@ def download_file(name: str, filekey: int, dest: Path, api_key: str, session=Non
         resp.raw.decode_content = True
         try:
             written = extract_tar_stream(resp.raw, dest)
-        except Exception:
+        except BaseException:
+            # Ctrl+C 같은 중단도 포함해서, 실패하면 반쪽짜리 파일을 남기지 않는다.
             _cleanup_partial(dest, name)
             raise
-    merge_parts(dest)
+    merge_parts(dest, only=name)
     if not final.exists():
         raise DownloadError(f"{name}이(가) 응답에 없습니다. 받은 파일: {[p.name for p in written]}")
     if not zipfile.is_zipfile(final):
