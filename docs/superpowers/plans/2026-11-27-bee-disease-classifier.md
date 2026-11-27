@@ -22,8 +22,14 @@
 - crop 128×128(비율 유지, 검정 여백), 한 변 20px 미만 bbox는 버림.
 - 분할 train 60 : val 20 : test 20. 같은 사진의 crop은 같은 세트. 벌통 단위 우선, 클래스별 비율이 ±5%p 넘게 벗어나거나 세트에 클래스가 빠지면 사진 단위 층화 분할.
 - train에만 클래스당 최대 8,000개 제한. val/test는 실제 분포 유지.
-- 모델 MobileNetV3-Small(ImageNet 사전학습), 입력 112px, 1단계 분류층만 3 epoch, 2단계 전체 미세조정 최대 10 epoch(patience 3), 최고 모델 기준은 val macro F1.
-- test 세트는 최종 평가에서 한 번만 쓴다(`evaluate.py`는 결과가 있으면 `--force` 없이 다시 돌지 않는다).
+- 모델 MobileNetV3-Small(ImageNet 사전학습), 입력 112px, 1단계 분류층만 3 epoch, 2단계 전체 미세조정 최대 10 epoch(patience 3).
+- **1순위 지표: 질병 재현율 평균** = 질병 5개 클래스(이름이 `_정상`으로 끝나지 않는 클래스: 유충_응애, 유충_석고병, 유충_부저병, 성충_응애, 성충_날개불구바이러스감염증) 중 정답에 실제로 나온 클래스들의 재현율 평균. 최고 모델 선택과 조기 종료 기준은 val 질병 재현율 평균. 정확도와 macro F1도 함께 기록한다.
+- 분할 결과는 세트별 파일 `splits/train.csv`, `splits/val.csv`, `splits/test.csv`, `splits/unused.csv`로 저장한다. 학습 코드(`train.py`)는 `test.csv`를 절대 열지 않는다.
+- test 세트는 사용자가 "최종 판정"이라고 말한 뒤에만 평가한다. `evaluate.py`는 결과가 있으면 `--force` 없이 다시 돌지 않는다.
+- 모든 랜덤 시드는 42(`random_state=42`, `seed=42`, `torch.manual_seed(42)`).
+- 모델 결과는 데이터 루트의 `scoreboard.csv`에 한 줄씩 추가한다(학습 끝: stage=val, 최종 판정: stage=test). 열: `timestamp,stage,model,input_size,epochs_run,best_epoch,accuracy,macro_f1,disease_recall,note`.
+- 주석과 출력 메시지는 한국어로, 고등학생이 이해할 수 있게 쓴다.
+- 계획에 없는 모델이나 라이브러리를 추가하지 않는다.
 - 원본 zip 삭제는 자동으로 하지 않는다. 사용자 확인 후에만 지운다.
 - 이 폴더는 git 저장소가 아니므로 커밋 단계는 두지 않는다.
 - 모든 명령은 프로젝트 루트(`beeDisease`)에서 PowerShell로 실행한다.
@@ -993,7 +999,8 @@ Expected: 8 passed
   - `cap_train(df, max_per_class: int, seed=42) -> pd.DataFrame` (넘치는 train 행은 split="unused")
   - `make_splits(records: pd.DataFrame, max_per_class=DEFAULT_MAX_PER_CLASS, seed=42) -> tuple[pd.DataFrame, str]` (방식: "colony" 또는 "photo_stratified")
   - `summarize(df, method: str) -> str`
-  - 출력: `splits/crops.csv`(열 `crop_path,class_name,photo_id,colony_id,split`), `reports/split_summary.txt`
+  - `write_split_files(df, splits_dir: Path) -> dict[str, Path]` — 키 "train","val","test","unused", 값은 `splits_dir/<키>.csv`
+  - 출력: `splits/train.csv`, `splits/val.csv`, `splits/test.csv`, `splits/unused.csv`(모두 열 `crop_path,class_name,photo_id,colony_id,split`), `reports/split_summary.txt`
   - `main(argv=None) -> int`
 
 - [ ] **Step 1: 실패하는 테스트 작성**
@@ -1004,7 +1011,7 @@ Expected: 8 passed
 import pandas as pd
 
 from src.config import CLASSES
-from src.split import cap_train, is_balanced, make_splits, split_by_group
+from src.split import cap_train, is_balanced, make_splits, split_by_group, write_split_files
 
 
 def _balanced_records(n_colonies=20, photos_per_colony=5):
@@ -1080,6 +1087,19 @@ def test_make_splits_is_deterministic_and_dedupes():
     b, _ = make_splits(doubled, seed=1)
     assert len(a) == len(df)
     assert a["split"].tolist() == b["split"].tolist()
+
+
+def test_write_split_files_one_file_per_split(tmp_path):
+    df = _balanced_records()
+    df["split"] = split_by_group(df, "colony_id")
+    df = cap_train(df, max_per_class=10)
+    out = write_split_files(df, tmp_path / "splits")
+    assert set(out) == {"train", "val", "test", "unused"}
+    for name, path in out.items():
+        assert path == tmp_path / "splits" / f"{name}.csv"
+        part = pd.read_csv(path, dtype=str)
+        assert (part["split"] == name).all()
+    assert sum(len(pd.read_csv(p)) for p in out.values()) == len(df)
 ```
 
 - [ ] **Step 2: 테스트가 실패하는지 확인**
@@ -1104,6 +1124,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -1197,6 +1218,17 @@ def summarize(df: pd.DataFrame, method: str) -> str:
     return "\n".join(lines)
 
 
+def write_split_files(df: pd.DataFrame, splits_dir: Path) -> dict[str, Path]:
+    """세트마다 CSV 파일을 따로 만든다. 학습 코드가 test.csv를 열 일이 없게 하려는 것이다."""
+    splits_dir.mkdir(parents=True, exist_ok=True)
+    out: dict[str, Path] = {}
+    for name in (*SPLITS, "unused"):
+        path = splits_dir / f"{name}.csv"
+        df[df["split"] == name].to_csv(path, index=False, encoding="utf-8")
+        out[name] = path
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="crop을 train/val/test로 나눈다")
     ap.add_argument("--max-per-class", type=int, default=DEFAULT_MAX_PER_CLASS)
@@ -1210,7 +1242,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     records = pd.read_csv(records_csv, dtype=str)
     df, method = make_splits(records, args.max_per_class, args.seed)
-    df.to_csv(paths.splits / "crops.csv", index=False, encoding="utf-8")
+    write_split_files(df, paths.splits)
     summary = summarize(df, method)
     (paths.reports / "split_summary.txt").write_text(summary, encoding="utf-8")
     print(summary)
@@ -1224,7 +1256,7 @@ if __name__ == "__main__":
 - [ ] **Step 4: 테스트 통과 확인**
 
 Run: `.venv\Scripts\python -m pytest tests/test_split.py -v`
-Expected: 6 passed
+Expected: 7 passed
 
 ---
 
@@ -1235,14 +1267,14 @@ Expected: 6 passed
 - Test: `tests/test_dataset.py`
 
 **Interfaces:**
-- Consumes: `src.config.CLASS_TO_IDX`, `NUM_CLASSES`; 입력 `splits/crops.csv`(Task 4)
+- Consumes: `src.config.CLASS_TO_IDX`, `NUM_CLASSES`; 입력 `splits/<세트>.csv`(Task 4)
 - Produces:
   - `INPUT_SIZE = 112`
   - `class PadToSquare` — `__call__(img: PIL.Image) -> PIL.Image`
   - `build_transforms(train: bool, size: int = INPUT_SIZE) -> torchvision.transforms.Compose`
-  - `class BeeCropDataset(csv_path: Path, data_root: Path, split: str, transform=None, limit: int | None = None)` — `__getitem__` → `(Tensor[3,size,size], int)`, 속성 `labels: list[int]`
+  - `class BeeCropDataset(csv_path: Path, data_root: Path, transform=None, limit: int | None = None)` — 한 세트의 CSV(`splits/train.csv` 등)를 통째로 읽는다. `__getitem__` → `(Tensor[3,size,size], int)`, 속성 `labels: list[int]`
   - `class_weights(labels: list[int], num_classes: int = NUM_CLASSES) -> torch.Tensor`
-  - fixture `fake_crops(tmp_path, monkeypatch) -> Path`: 가짜 데이터 루트를 만들고 `BEE_DATA_DIR`로 지정한다. 클래스마다 train 4장, val 2장, test 2장(32×24 컬러 jpg)과 `splits/crops.csv`가 있다.
+  - fixture `fake_crops(tmp_path, monkeypatch) -> Path`: 가짜 데이터 루트를 만들고 `BEE_DATA_DIR`로 지정한다. 클래스마다 train 4장, val 2장, test 2장(32×24 컬러 jpg)과 `splits/train.csv`, `splits/val.csv`, `splits/test.csv`가 있다.
 
 - [ ] **Step 1: fixture와 실패하는 테스트 작성**
 
@@ -1270,7 +1302,9 @@ def fake_crops(tmp_path, monkeypatch):
                 rows.append({"crop_path": rel, "class_name": cls, "photo_id": f"{cls}_{split}_{k}",
                              "colony_id": "001", "split": split})
     (root / "splits").mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows).to_csv(root / "splits" / "crops.csv", index=False, encoding="utf-8")
+    df = pd.DataFrame(rows)
+    for split in per_split:
+        df[df["split"] == split].to_csv(root / "splits" / f"{split}.csv", index=False, encoding="utf-8")
     monkeypatch.setenv("BEE_DATA_DIR", str(root))
     return root
 ```
@@ -1289,18 +1323,18 @@ def test_pad_to_square():
     assert out.size == (40, 40)
 
 
-def test_dataset_filters_split_and_returns_tensors(fake_crops):
-    ds = BeeCropDataset(fake_crops / "splits" / "crops.csv", fake_crops, "train", build_transforms(True))
+def test_dataset_reads_one_split_file_and_returns_tensors(fake_crops):
+    ds = BeeCropDataset(fake_crops / "splits" / "train.csv", fake_crops, build_transforms(True))
     assert len(ds) == 7 * 4
     x, y = ds[0]
     assert x.shape == (3, 112, 112)
     assert isinstance(y, int) and 0 <= y < 7
-    val = BeeCropDataset(fake_crops / "splits" / "crops.csv", fake_crops, "val", build_transforms(False))
+    val = BeeCropDataset(fake_crops / "splits" / "val.csv", fake_crops, build_transforms(False))
     assert len(val) == 7 * 2
 
 
 def test_dataset_limit(fake_crops):
-    ds = BeeCropDataset(fake_crops / "splits" / "crops.csv", fake_crops, "train", build_transforms(False), limit=5)
+    ds = BeeCropDataset(fake_crops / "splits" / "train.csv", fake_crops, build_transforms(False), limit=5)
     assert len(ds) == 5
 
 
@@ -1367,11 +1401,13 @@ def build_transforms(train: bool, size: int = INPUT_SIZE) -> T.Compose:
 
 
 class BeeCropDataset(Dataset):
-    def __init__(self, csv_path: Path, data_root: Path, split: str, transform=None, limit: int | None = None):
+    """한 세트의 CSV(예: splits/train.csv)에 적힌 crop 이미지와 정답 번호를 하나씩 꺼내 준다."""
+
+    def __init__(self, csv_path: Path, data_root: Path, transform=None, limit: int | None = None):
         df = pd.read_csv(csv_path, dtype=str)
-        df = df[df["split"] == split].reset_index(drop=True)
         if limit is not None and limit < len(df):
-            df = df.sample(n=limit, random_state=0).reset_index(drop=True)
+            # 연기 테스트용: 일부만 무작위로 뽑는다(항상 같은 결과가 나오게 42로 고정)
+            df = df.sample(n=limit, random_state=42).reset_index(drop=True)
         self.data_root = Path(data_root)
         self.paths: list[str] = df["crop_path"].tolist()
         self.labels: list[int] = [CLASS_TO_IDX[c] for c in df["class_name"]]
@@ -1416,10 +1452,14 @@ Expected: 5 passed
   - `set_backbone_trainable(model: nn.Module, trainable: bool) -> None`
   - `phase_for_epoch(epoch: int, epochs_head: int) -> str` ("head" / "finetune")
   - `train_one_epoch(model, loader, criterion, optimizer) -> float`
-  - `evaluate_loader(model, loader, criterion) -> dict` (키 `loss`, `acc`, `macro_f1`)
+  - `disease_recall_mean(y_true: list[int], y_pred: list[int], class_names: list[str] = CLASSES) -> float` — 이름이 `_정상`으로 끝나지 않는 클래스 중 y_true에 나온 클래스들의 재현율 평균(없으면 0.0)
+  - `evaluate_loader(model, loader, criterion) -> dict` (키 `loss`, `acc`, `macro_f1`, `disease_recall`)
+  - `append_scoreboard(path: Path, row: dict) -> None` — 열 순서 `SCOREBOARD_FIELDS = ["timestamp","stage","model","input_size","epochs_run","best_epoch","accuracy","macro_f1","disease_recall","note"]`, 파일이 없으면 헤더부터 쓴다
   - `load_trained_model(path: Path) -> tuple[nn.Module, int]` (eval 모드 모델, input_size)
-  - 체크포인트 `models/best.pt`: `{"model", "classes", "input_size", "epoch", "val"}`; `models/last.pt`: 여기에 `"optimizer", "phase", "best_f1", "no_improve"` 추가
-  - 로그 `reports/train_log.csv`: 열 `epoch,phase,train_loss,val_loss,val_acc,val_macro_f1,seconds`
+  - 체크포인트 `models/best.pt`: `{"model", "classes", "input_size", "epoch", "val"}`; `models/last.pt`: 여기에 `"optimizer", "phase", "best_score", "no_improve"` 추가 (best_score = 지금까지 최고 val 질병 재현율 평균)
+  - 로그 `reports/train_log.csv`: 열 `epoch,phase,train_loss,val_loss,val_acc,val_macro_f1,val_disease_recall,seconds`
+  - 학습이 끝나면 `<root>/scoreboard.csv`에 stage=val 한 줄 추가(best.pt의 val 지표)
+  - `train.py`는 `splits/train.csv`, `splits/val.csv`만 연다. `test.csv`는 열지 않는다.
   - `main(argv=None) -> int`, 옵션 `--epochs-head 3 --epochs-finetune 10 --batch-size 64 --lr-head 1e-3 --lr-finetune 1e-4 --patience 3 --workers 2 --input-size 112 --limit N --resume --no-pretrained`
 
 - [ ] **Step 1: 실패하는 테스트 작성**
@@ -1432,7 +1472,14 @@ import csv
 import torch
 
 from src import train
-from src.train import build_model, load_trained_model, phase_for_epoch, set_backbone_trainable
+from src.train import (
+    append_scoreboard,
+    build_model,
+    disease_recall_mean,
+    load_trained_model,
+    phase_for_epoch,
+    set_backbone_trainable,
+)
 
 FAST = ["--epochs-head", "1", "--epochs-finetune", "1", "--batch-size", "8",
         "--workers", "0", "--no-pretrained"]
@@ -1457,23 +1504,49 @@ def test_phase_for_epoch():
     assert [phase_for_epoch(e, 2) for e in range(4)] == ["head", "head", "finetune", "finetune"]
 
 
+def test_disease_recall_mean_ignores_normal_classes():
+    names = ["유충_정상", "유충_응애", "성충_정상", "성충_응애"]
+    # 질병: 유충_응애(1) 재현율 1/2, 성충_응애(3) 재현율 1/1 → 평균 0.75. 정상 클래스는 계산에서 뺀다.
+    y_true = [0, 0, 1, 1, 3, 2]
+    y_pred = [1, 1, 1, 0, 3, 3]
+    assert abs(disease_recall_mean(y_true, y_pred, names) - 0.75) < 1e-9
+    assert disease_recall_mean([0, 2], [0, 2], names) == 0.0  # 질병이 하나도 없으면 0
+
+
+def test_append_scoreboard_writes_header_once(tmp_path):
+    path = tmp_path / "scoreboard.csv"
+    append_scoreboard(path, {"stage": "val", "model": "m", "disease_recall": 0.5})
+    append_scoreboard(path, {"stage": "test", "model": "m", "disease_recall": 0.4})
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert [r["stage"] for r in rows] == ["val", "test"]
+    assert rows[0]["timestamp"] != ""
+    assert list(rows[0]) == train.SCOREBOARD_FIELDS
+
+
 def _log_rows(root):
     with open(root / "reports" / "train_log.csv", encoding="utf-8", newline="") as f:
         return list(csv.DictReader(f))
 
 
-def test_main_trains_saves_and_resumes(fake_crops):
+def test_main_trains_saves_resumes_and_never_opens_test(fake_crops):
+    (fake_crops / "splits" / "test.csv").unlink()  # test.csv가 없어도 학습은 돌아가야 한다
     assert train.main(FAST) == 0
     assert (fake_crops / "models" / "best.pt").exists()
     assert (fake_crops / "models" / "last.pt").exists()
     rows = _log_rows(fake_crops)
     assert [r["phase"] for r in rows] == ["head", "finetune"]
+    assert "val_disease_recall" in rows[0]
 
     resumed = FAST.copy()
     resumed[resumed.index("--epochs-finetune") + 1] = "2"
     assert train.main(resumed + ["--resume"]) == 0
     rows = _log_rows(fake_crops)
     assert [r["epoch"] for r in rows] == ["0", "1", "2"]
+
+    with open(fake_crops / "scoreboard.csv", encoding="utf-8-sig", newline="") as f:
+        board = list(csv.DictReader(f))
+    assert [r["stage"] for r in board] == ["val", "val"]  # 학습 두 번 → 두 줄
 
     model, size = load_trained_model(fake_crops / "models" / "best.pt")
     assert size == 112
@@ -1497,9 +1570,11 @@ Expected: FAIL — `ImportError: cannot import name 'train' from 'src'`
 ```python
 """MobileNetV3-Small을 CPU에서 2단계로 미세조정한다.
 
-1단계(head): 백본을 고정하고 분류층만 학습한다.
-2단계(finetune): 전체를 낮은 학습률로 학습하고, val macro F1이
-patience번 연속 오르지 않으면 멈춘다.
+1단계(head): 이미 똑똑한 앞부분(백본)은 그대로 두고, 마지막 판단 부분(분류층)만 학습한다.
+2단계(finetune): 전체를 아주 조금씩(낮은 학습률) 고친다.
+가장 중요하게 보는 점수는 '질병 재현율 평균'이다(병든 벌을 놓치지 않는 비율).
+이 점수가 patience번 연속 오르지 않으면 멈춘다.
+이 파일은 train.csv, val.csv만 연다. test.csv는 최종 판정 전까지 열지 않는다.
 
 실행(백그라운드 권장): .venv\\Scripts\\python -m src.train [--resume]
 """
@@ -1509,6 +1584,7 @@ import argparse
 import csv
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import torch
@@ -1520,7 +1596,11 @@ from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
 from src.config import CLASSES, NUM_CLASSES, get_paths
 from src.dataset import INPUT_SIZE, BeeCropDataset, build_transforms, class_weights
 
-LOG_FIELDS = ["epoch", "phase", "train_loss", "val_loss", "val_acc", "val_macro_f1", "seconds"]
+SEED = 42
+MODEL_NAME = "mobilenet_v3_small"
+LOG_FIELDS = ["epoch", "phase", "train_loss", "val_loss", "val_acc", "val_macro_f1", "val_disease_recall", "seconds"]
+SCOREBOARD_FIELDS = ["timestamp", "stage", "model", "input_size", "epochs_run", "best_epoch",
+                     "accuracy", "macro_f1", "disease_recall", "note"]
 
 
 def build_model(num_classes: int = NUM_CLASSES, pretrained: bool = True) -> nn.Module:
@@ -1556,6 +1636,23 @@ def train_one_epoch(model, loader, criterion, optimizer) -> float:
     return total / max(n, 1)
 
 
+def disease_recall_mean(y_true: list[int], y_pred: list[int], class_names: list[str] = CLASSES) -> float:
+    """질병 클래스마다 '실제 그 질병인 것 중 맞힌 비율(재현율)'을 구해 평균 낸다.
+
+    이름이 '_정상'으로 끝나는 클래스는 뺀다. 정답에 한 번도 안 나온 질병도 뺀다.
+    """
+    recalls = []
+    for idx, name in enumerate(class_names):
+        if name.endswith("_정상"):
+            continue
+        total = sum(1 for t in y_true if t == idx)
+        if total == 0:
+            continue
+        hit = sum(1 for t, p in zip(y_true, y_pred) if t == idx and p == idx)
+        recalls.append(hit / total)
+    return sum(recalls) / len(recalls) if recalls else 0.0
+
+
 @torch.no_grad()
 def evaluate_loader(model, loader, criterion) -> dict:
     model.eval()
@@ -1570,7 +1667,18 @@ def evaluate_loader(model, loader, criterion) -> dict:
     n = max(len(ys), 1)
     acc = sum(int(a == b) for a, b in zip(ys, preds)) / n
     f1 = f1_score(ys, preds, labels=sorted(set(ys)), average="macro", zero_division=0) if ys else 0.0
-    return {"loss": total / n, "acc": acc, "macro_f1": float(f1)}
+    return {"loss": total / n, "acc": acc, "macro_f1": float(f1), "disease_recall": disease_recall_mean(ys, preds)}
+
+
+def append_scoreboard(path: Path, row: dict) -> None:
+    """scoreboard.csv에 결과 한 줄을 덧붙인다. 파일이 없으면 제목 줄부터 쓴다."""
+    is_new = not path.exists() or path.stat().st_size == 0
+    full = {"timestamp": datetime.now().isoformat(timespec="seconds"), **row}
+    with open(path, "a", newline="", encoding="utf-8-sig" if is_new else "utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=SCOREBOARD_FIELDS)
+        if is_new:
+            writer.writeheader()
+        writer.writerow({k: full.get(k, "") for k in SCOREBOARD_FIELDS})
 
 
 def load_trained_model(path: Path) -> tuple[nn.Module, int]:
@@ -1596,15 +1704,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-pretrained", action="store_true", help="사전학습 가중치 없이(테스트용)")
     args = ap.parse_args(argv)
 
-    torch.manual_seed(0)
+    torch.manual_seed(SEED)
     paths = get_paths().ensure()
-    csv_path = paths.splits / "crops.csv"
-    if not csv_path.exists():
-        print(f"[오류] {csv_path} 이(가) 없습니다. 먼저 python -m src.split 을 실행하세요.", file=sys.stderr)
-        return 1
+    train_csv, val_csv = paths.splits / "train.csv", paths.splits / "val.csv"
+    for p in (train_csv, val_csv):
+        if not p.exists():
+            print(f"[오류] {p} 이(가) 없습니다. 먼저 python -m src.split 을 실행하세요.", file=sys.stderr)
+            return 1
 
-    train_ds = BeeCropDataset(csv_path, paths.root, "train", build_transforms(True, args.input_size), args.limit)
-    val_ds = BeeCropDataset(csv_path, paths.root, "val", build_transforms(False, args.input_size), args.limit)
+    train_ds = BeeCropDataset(train_csv, paths.root, build_transforms(True, args.input_size), args.limit)
+    val_ds = BeeCropDataset(val_csv, paths.root, build_transforms(False, args.input_size), args.limit)
     if len(train_ds) == 0 or len(val_ds) == 0:
         print("[오류] train 또는 val 세트가 비어 있습니다.", file=sys.stderr)
         return 1
@@ -1618,21 +1727,22 @@ def main(argv: list[str] | None = None) -> int:
     val_criterion = nn.CrossEntropyLoss()
 
     last_path, best_path = paths.models / "last.pt", paths.models / "best.pt"
-    start_epoch, best_f1, no_improve = 0, -1.0, 0
+    start_epoch, best_score, no_improve = 0, -1.0, 0
     resume_state = None
     if args.resume and last_path.exists():
         resume_state = torch.load(last_path, map_location="cpu", weights_only=False)
         model.load_state_dict(resume_state["model"])
         start_epoch = resume_state["epoch"] + 1
-        best_f1 = resume_state["best_f1"]
+        best_score = resume_state["best_score"]
         no_improve = resume_state["no_improve"]
-        print(f"[이어하기] epoch {start_epoch}부터, 지금까지 최고 val macro F1 {best_f1:.4f}")
+        print(f"[이어하기] epoch {start_epoch}부터, 지금까지 최고 val 질병 재현율 평균 {best_score:.4f}")
 
     total_epochs = args.epochs_head + args.epochs_finetune
     log_path = paths.reports / "train_log.csv"
     append_log = args.resume and log_path.exists()
     optimizer = None
     current_phase = None
+    epochs_run = start_epoch  # 지금까지 끝낸 epoch 수(이어하기면 이전 학습분 포함)
     print(f"train {len(train_ds)}개, val {len(val_ds)}개, 총 {total_epochs} epoch")
 
     with open(log_path, "a" if append_log else "w", newline="", encoding="utf-8") as lf:
@@ -1656,27 +1766,39 @@ def main(argv: list[str] | None = None) -> int:
             train_loss = train_one_epoch(model, train_loader, criterion, optimizer)
             val = evaluate_loader(model, val_loader, val_criterion)
             secs = time.time() - t0
-            log.writerow([epoch, phase, f"{train_loss:.4f}", f"{val['loss']:.4f}",
-                          f"{val['acc']:.4f}", f"{val['macro_f1']:.4f}", f"{secs:.0f}"])
+            epochs_run = epoch + 1
+            log.writerow([epoch, phase, f"{train_loss:.4f}", f"{val['loss']:.4f}", f"{val['acc']:.4f}",
+                          f"{val['macro_f1']:.4f}", f"{val['disease_recall']:.4f}", f"{secs:.0f}"])
             lf.flush()
-            print(f"epoch {epoch} [{phase}] train_loss {train_loss:.4f} | val acc {val['acc']:.4f} "
-                  f"macro F1 {val['macro_f1']:.4f} | {secs:.0f}s", flush=True)
+            print(f"epoch {epoch} [{phase}] train_loss {train_loss:.4f} | val 정확도 {val['acc']:.4f} "
+                  f"macro F1 {val['macro_f1']:.4f} 질병 재현율 평균 {val['disease_recall']:.4f} | {secs:.0f}초",
+                  flush=True)
 
-            if val["macro_f1"] > best_f1:
-                best_f1 = val["macro_f1"]
+            # 1순위 지표(질병 재현율 평균)가 지금까지 중 가장 좋으면 best.pt로 저장한다
+            if val["disease_recall"] > best_score:
+                best_score = val["disease_recall"]
                 no_improve = 0
                 torch.save({"model": model.state_dict(), "classes": CLASSES, "input_size": args.input_size,
                             "epoch": epoch, "val": val}, best_path)
             elif phase == "finetune":
                 no_improve += 1
             torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "epoch": epoch,
-                        "phase": phase, "best_f1": best_f1, "no_improve": no_improve,
+                        "phase": phase, "best_score": best_score, "no_improve": no_improve,
                         "classes": CLASSES, "input_size": args.input_size}, last_path)
             if phase == "finetune" and no_improve >= args.patience:
-                print(f"[조기 종료] val macro F1이 {args.patience} epoch 연속 오르지 않았습니다.")
+                print(f"[조기 종료] val 질병 재현율 평균이 {args.patience} epoch 연속 오르지 않았습니다.")
                 break
 
-    print(f"[완료] 최고 val macro F1 {best_f1:.4f} → {best_path}")
+    if best_path.exists():
+        best = torch.load(best_path, map_location="cpu", weights_only=False)
+        append_scoreboard(paths.root / "scoreboard.csv", {
+            "stage": "val", "model": MODEL_NAME, "input_size": args.input_size,
+            "epochs_run": epochs_run, "best_epoch": best["epoch"],
+            "accuracy": f"{best['val']['acc']:.4f}", "macro_f1": f"{best['val']['macro_f1']:.4f}",
+            "disease_recall": f"{best['val']['disease_recall']:.4f}",
+            "note": f"train {len(train_ds)}개, val {len(val_ds)}개",
+        })
+    print(f"[완료] 최고 val 질병 재현율 평균 {best_score:.4f} → {best_path}")
     return 0
 
 
@@ -1687,7 +1809,7 @@ if __name__ == "__main__":
 - [ ] **Step 4: 테스트 통과 확인**
 
 Run: `.venv\Scripts\python -m pytest tests/test_train.py -v`
-Expected: 5 passed (CPU에서 1분 안팎)
+Expected: 7 passed (CPU에서 1분 안팎)
 
 ---
 
@@ -1698,9 +1820,11 @@ Expected: 5 passed (CPU에서 1분 안팎)
 - Test: `tests/test_evaluate.py`
 
 **Interfaces:**
-- Consumes: `src.config.CLASSES`, `get_paths`; `src.dataset.BeeCropDataset`, `build_transforms`; `src.train.build_model`, `load_trained_model`; fixture `fake_crops`
+- Consumes: `src.config.CLASSES`, `get_paths`; `src.dataset.BeeCropDataset`, `build_transforms`; `src.train.build_model`, `load_trained_model`, `disease_recall_mean`, `append_scoreboard`, `MODEL_NAME`; fixture `fake_crops`
 - Produces:
-  - `compute_metrics(y_true: list[int], y_pred: list[int], class_names: list[str] = CLASSES) -> dict` (키 `accuracy`, `macro_f1`, `per_class`(리스트: `class, precision, recall, f1, support`), `confusion_matrix`(리스트의 리스트))
+  - `compute_metrics(y_true: list[int], y_pred: list[int], class_names: list[str] = CLASSES) -> dict` (키 `accuracy`, `macro_f1`, `disease_recall`, `per_class`(리스트: `class, precision, recall, f1, support`), `confusion_matrix`(리스트의 리스트))
+  - 읽는 파일: `splits/test.csv`. 끝나면 `<root>/scoreboard.csv`에 stage=test 한 줄 추가.
+  - **이 스크립트는 사용자가 "최종 판정"이라고 말하기 전에는 실제 데이터로 실행하지 않는다**(테스트의 가짜 데이터는 예외).
   - `save_confusion_png(cm: list[list[int]], class_names: list[str], path: Path) -> None`
   - 출력: `reports/test_metrics.json`, `reports/test_per_class.csv`, `reports/confusion_matrix.csv`, `reports/confusion_matrix.png`
   - `main(argv=None) -> int`, 옵션 `--model PATH --batch-size 128 --force`
@@ -1710,6 +1834,7 @@ Expected: 5 passed (CPU에서 1분 안팎)
 `tests/test_evaluate.py`:
 
 ```python
+import csv
 import json
 
 import torch
@@ -1721,14 +1846,17 @@ from src.train import build_model
 
 
 def test_compute_metrics_known_values():
-    m = compute_metrics([0, 0, 1, 1], [0, 1, 1, 1], class_names=["a", "b", "c"])
+    names = ["유충_정상", "유충_응애", "유충_석고병"]
+    m = compute_metrics([0, 0, 1, 1], [0, 1, 1, 1], class_names=names)
     assert m["accuracy"] == 0.75
     assert m["confusion_matrix"] == [[1, 1, 0], [0, 2, 0], [0, 0, 0]]
     a, b, c = m["per_class"]
     assert a["recall"] == 0.5 and a["precision"] == 1.0
     assert b["recall"] == 1.0 and c["support"] == 0
-    # macro F1은 실제로 나온 클래스(a, b)만 평균: (0.6667 + 0.8) / 2
+    # macro F1은 실제로 나온 클래스(0, 1)만 평균: (0.6667 + 0.8) / 2
     assert abs(m["macro_f1"] - (2 / 3 + 0.8) / 2) < 1e-6
+    # 질병 재현율 평균: 정상(0) 제외, 정답에 나온 질병은 유충_응애(1)뿐 → 1.0
+    assert m["disease_recall"] == 1.0
 
 
 def _save_random_checkpoint(root):
@@ -1746,6 +1874,10 @@ def test_main_writes_reports_once(fake_crops):
         assert (reports / name).exists(), name
     metrics = json.loads((reports / "test_metrics.json").read_text(encoding="utf-8"))
     assert sum(r["support"] for r in metrics["per_class"]) == 7 * 2
+    assert 0.0 <= metrics["disease_recall"] <= 1.0
+    with open(fake_crops / "scoreboard.csv", encoding="utf-8-sig", newline="") as f:
+        board = list(csv.DictReader(f))
+    assert [r["stage"] for r in board] == ["test"]
 
     assert evaluate.main(["--batch-size", "8"]) == 1  # test는 한 번만
     assert evaluate.main(["--batch-size", "8", "--force"]) == 0
@@ -1765,10 +1897,11 @@ Expected: FAIL — `ImportError: cannot import name 'evaluate' from 'src'`
 `src/evaluate.py`:
 
 ```python
-"""test 세트로 최종 성능을 한 번 잰다.
+"""test 세트로 최종 성능을 한 번 잰다(최종 판정).
 
-결과가 이미 있으면 --force 없이는 다시 돌지 않는다(test 세트를 반복해서
-보면서 모델을 고르면 점수가 부풀려지기 때문).
+사용자가 "최종 판정"이라고 말하기 전에는 실제 데이터로 실행하지 않는다.
+결과가 이미 있으면 --force 없이는 다시 돌지 않는다. test 점수를 여러 번 보면서
+모델을 고르면, 시험 문제를 미리 보고 공부한 것처럼 점수가 부풀려지기 때문이다.
 
 실행: .venv\\Scripts\\python -m src.evaluate
 """
@@ -1786,7 +1919,7 @@ from torch.utils.data import DataLoader
 
 from src.config import CLASSES, get_paths
 from src.dataset import BeeCropDataset, build_transforms
-from src.train import load_trained_model
+from src.train import MODEL_NAME, append_scoreboard, disease_recall_mean, load_trained_model
 
 
 def compute_metrics(y_true: list[int], y_pred: list[int], class_names: list[str] = CLASSES) -> dict:
@@ -1796,6 +1929,7 @@ def compute_metrics(y_true: list[int], y_pred: list[int], class_names: list[str]
     return {
         "accuracy": float(accuracy_score(y_true, y_pred)),
         "macro_f1": float(f1_score(y_true, y_pred, labels=present, average="macro", zero_division=0)),
+        "disease_recall": disease_recall_mean(y_true, y_pred, class_names),
         "per_class": [
             {"class": c, "precision": float(p[i]), "recall": float(r[i]), "f1": float(f[i]), "support": int(s[i])}
             for i, c in enumerate(class_names)
@@ -1847,7 +1981,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     model, input_size = load_trained_model(args.model)
-    ds = BeeCropDataset(paths.splits / "crops.csv", paths.root, "test", build_transforms(False, input_size))
+    ds = BeeCropDataset(paths.splits / "test.csv", paths.root, build_transforms(False, input_size))
     loader = DataLoader(ds, batch_size=args.batch_size, shuffle=False)
     y_pred: list[int] = []
     with torch.no_grad():
@@ -1860,8 +1994,14 @@ def main(argv: list[str] | None = None) -> int:
     pd.DataFrame(metrics["confusion_matrix"], index=CLASSES, columns=CLASSES).to_csv(
         paths.reports / "confusion_matrix.csv", encoding="utf-8-sig")
     save_confusion_png(metrics["confusion_matrix"], CLASSES, paths.reports / "confusion_matrix.png")
+    append_scoreboard(paths.root / "scoreboard.csv", {
+        "stage": "test", "model": MODEL_NAME, "input_size": input_size,
+        "accuracy": f"{metrics['accuracy']:.4f}", "macro_f1": f"{metrics['macro_f1']:.4f}",
+        "disease_recall": f"{metrics['disease_recall']:.4f}", "note": f"최종 판정, test {len(ds)}개",
+    })
 
-    print(f"test {len(ds)}개 | 정확도 {metrics['accuracy']:.4f} | macro F1 {metrics['macro_f1']:.4f}")
+    print(f"test {len(ds)}개 | 질병 재현율 평균 {metrics['disease_recall']:.4f} | "
+          f"정확도 {metrics['accuracy']:.4f} | macro F1 {metrics['macro_f1']:.4f}")
     for row in metrics["per_class"]:
         print(f"  {row['class']:<20} 정밀도 {row['precision']:.3f} 재현율 {row['recall']:.3f} "
               f"F1 {row['f1']:.3f} (n={row['support']})")
@@ -2086,7 +2226,7 @@ Expected: 4 passed
 - [ ] **Step 5: 전체 테스트**
 
 Run: `.venv\Scripts\python -m pytest -v`
-Expected: 45 passed
+Expected: 48 passed
 
 ---
 
@@ -2126,12 +2266,11 @@ $env:BEE_DATA_DIR = "$PWD\data_smoke"
 .venv\Scripts\python -m src.crop --label-zip data\raw\VL.zip --image-zip data\raw\VS.zip --limit 60
 .venv\Scripts\python -m src.split
 .venv\Scripts\python -m src.train --epochs-head 1 --epochs-finetune 1 --limit 200 --workers 0
-.venv\Scripts\python -m src.evaluate
 Remove-Item Env:BEE_DATA_DIR
 Remove-Item -Recurse -Force data_smoke
 ```
 
-Expected: 각 단계가 오류 없이 끝나고 crop이 수백 개 생긴다. 점수는 의미 없다. 실제 test 세트를 쓰지 않도록 반드시 `data_smoke`에서 돌린다.
+Expected: 각 단계가 오류 없이 끝나고 crop이 수백 개 생긴다. 점수는 의미 없다. 실제 분할 결과와 섞이지 않도록 반드시 `data_smoke`에서 돌린다. `evaluate.py`는 연기 테스트에서도 실행하지 않는다(CLAUDE.md: test는 최종 판정 때만).
 
 - [ ] **Step 5: 전체 잘라내기 (백그라운드, 1~2시간 예상)**
 
@@ -2141,7 +2280,7 @@ Expected: `[완료] 사진 약 31,200장 처리, crop ...개 저장`. `data/repo
 - [ ] **Step 6: 분할**
 
 Run: `.venv\Scripts\python -m src.split`
-Expected: `data/reports/split_summary.txt`에 분할 방식과 세트×클래스 표가 나온다. 모든 클래스가 train/val/test에 다 있는지 확인한다.
+Expected: `data/splits/train.csv`, `val.csv`, `test.csv`, `unused.csv`와 `data/reports/split_summary.txt`(분할 방식, 세트×클래스 개수표)가 생긴다. 개수표로 모든 클래스가 세트마다 있는지 확인한다. test.csv 내용은 열어 보지 않는다.
 
 - [ ] **Step 7: 원본 zip 삭제 여부를 사용자에게 묻기**
 
@@ -2151,9 +2290,9 @@ crop 개수와 분할 결과를 보여 주고 `data/raw/VS.zip`(25.7GB) 삭제 �
 
 Run: `.venv\Scripts\python -m src.train`
 중간에 멈추면: `.venv\Scripts\python -m src.train --resume`
-Expected: `data/models/best.pt`, `data/reports/train_log.csv`. 로그에서 val macro F1이 오르는지 확인한다.
+Expected: `data/models/best.pt`, `data/reports/train_log.csv`, `data/scoreboard.csv`에 stage=val 한 줄. 로그에서 val 질병 재현율 평균이 오르는지 확인하고 사용자에게 보고한다.
 
-- [ ] **Step 9: 최종 평가 (한 번)**
+- [ ] **Step 9: 최종 판정 (사용자가 "최종 판정"이라고 말한 뒤에만, 한 번)**
 
 Run: `.venv\Scripts\python -m src.evaluate`
-Expected: 정확도, macro F1, 클래스별 지표, `data/reports/confusion_matrix.png`. 목표(정확도 70~85%)와 비교해서 사용자에게 보고하고, 응애 재현율이 낮으면 입력 크기를 키워 재학습하는 것을 다음 단계로 제안한다.
+Expected: 질병 재현율 평균, 정확도, macro F1, 클래스별 지표, `data/reports/confusion_matrix.png`, `scoreboard.csv`에 stage=test 한 줄. 사용자에게 보고하고, 응애 재현율이 낮으면 입력 크기를 키워 재학습하는 것을 다음 단계로 제안한다.

@@ -58,7 +58,8 @@ beeDisease/
   data/                           ← 데이터
     raw/        VL.zip, VS.zip
     crops/      <클래스명>/<이미지>.jpg
-    splits/     crops.csv (crop 경로, 클래스, 사진 id, 벌통 id, split)
+    splits/     train.csv, val.csv, test.csv, unused.csv (crop 경로, 클래스, 사진 id, 벌통 id, split)
+    scoreboard.csv  모델 결과 기록(한 줄씩 추가)
     models/     best.pt, last.pt
     reports/    평가 결과, 학습 로그
 ```
@@ -100,7 +101,7 @@ beeDisease/
 - 벌통 단위로 나눴을 때 어떤 클래스든 세트별 비율이 목표에서 ±5%p 넘게 벗어나거나, 어떤 세트에 클래스가 하나라도 빠지면, **클래스 비율을 유지하는 사진 단위 분할**로 바꾼다. 어떤 방식을 썼는지 `reports/split_summary.txt`에 기록한다.
 - 클래스별 최대 개수 제한(기본 8,000개)은 **train에만** 적용한다. validation과 test는 실제 분포를 그대로 둔다.
 - 랜덤 시드를 고정해서 같은 입력이면 항상 같은 분할이 나온다.
-- 결과: `splits/crops.csv`, 세트×클래스 개수표.
+- 결과: 세트별 파일 `splits/train.csv`, `val.csv`, `test.csv`, `unused.csv`와 세트×클래스 개수표. 학습 코드는 `test.csv`를 열지 않는다.
 
 ### 5.4 학습 (`train.py`, `dataset.py`)
 
@@ -109,13 +110,15 @@ beeDisease/
 - 2단계: 전체 미세조정, 낮은 학습률(약 10 epoch, 조기 종료 포함).
 - 입력 112px. 증강: 좌우·상하 뒤집기, 회전(±20°), 밝기·대비 변화.
 - 손실: 클래스 가중치를 넣은 교차 엔트로피.
-- epoch마다 validation의 macro F1을 계산해 가장 좋은 모델을 `best.pt`로, 매 epoch을 `last.pt`로 저장한다. `--resume`으로 `last.pt`에서 이어서 학습한다.
+- **1순위 지표: 질병 재현율 평균**(질병 5개 클래스 재현율의 평균, CLAUDE.md). epoch마다 validation에서 이 값을 계산해 가장 좋은 모델을 `best.pt`로, 매 epoch을 `last.pt`로 저장한다. 조기 종료도 이 값을 기준으로 한다. 정확도와 macro F1도 함께 기록한다. `--resume`으로 `last.pt`에서 이어서 학습한다.
+- 랜덤 시드는 모두 42.
+- 학습이 끝나면 `scoreboard.csv`에 best 모델의 val 결과를 한 줄 추가한다.
 - 로그는 `reports/train_log.csv`에 남긴다. 실행은 백그라운드로 한다.
 
 ### 5.5 평가 (`evaluate.py`)
 
-- test 세트는 최종 평가에서 **한 번만** 사용한다.
-- 출력: 정확도, macro F1, 클래스별 정밀도·재현율, 혼동 행렬(이미지 + CSV).
+- test 세트는 사용자가 **"최종 판정"이라고 말한 뒤에만, 한 번** 사용한다.
+- 출력: 질병 재현율 평균, 정확도, macro F1, 클래스별 정밀도·재현율, 혼동 행렬(이미지 + CSV). `scoreboard.csv`에 test 결과 한 줄 추가.
 - 목표: 정확도 70~85%. 응애처럼 작은 증상의 재현율이 낮으면 입력 크기를 키워 재학습하는 것을 다음 단계로 둔다.
 
 ### 5.6 예측 (`predict.py`)
