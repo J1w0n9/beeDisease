@@ -1,0 +1,8 @@
+# 데이터와 가상환경은 git에서 제외
+data/
+data_smoke/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.superpowers/
