@@ -1,7 +1,8 @@
 import pandas as pd
 
 from src.config import CLASSES
-from src.split import cap_train, is_balanced, make_splits, split_by_group, write_split_files
+from src import split
+from src.split import cap_train, is_balanced, make_splits, split_by_group, summarize, write_split_files
 
 
 def _balanced_records(n_colonies=20, photos_per_colony=5):
@@ -90,3 +91,53 @@ def test_write_split_files_one_file_per_split(tmp_path):
         part = pd.read_csv(path, dtype=str)
         assert (part["split"] == name).all()
     assert sum(len(pd.read_csv(p)) for p in out.values()) == len(df)
+
+
+def test_make_splits_keeps_rows_with_empty_colony_and_photo_id(tmp_path):
+    df = _balanced_records()
+    df.loc[df["colony_id"] == "000", "colony_id"] = ""  # 벌통 번호가 빈 줄
+    df.loc[df["photo_id"] == "C01_P0", "photo_id"] = ""  # 사진 번호가 빈 줄
+    csv_path = tmp_path / "records.csv"
+    df.to_csv(csv_path, index=False)
+    records = pd.read_csv(csv_path, dtype=str)  # 빈 칸은 NaN으로 읽힌다
+    assert records["colony_id"].isna().any()
+
+    out, _ = make_splits(records, max_per_class=10_000)
+    assert len(out) == len(df)
+    assert out["split"].notna().all()
+    files = write_split_files(out, tmp_path / "splits")
+    total = sum(len(pd.read_csv(p)) for p in files.values())
+    assert total == len(df)
+    all_paths = pd.concat([pd.read_csv(p) for p in files.values()])["crop_path"]
+    assert all_paths.is_unique
+
+
+def test_summarize_lists_classes_missing_from_val_or_test():
+    df = _balanced_records()
+    df["split"] = split_by_group(df, "colony_id")
+    ok = summarize(df, "colony")
+    assert "빠진 클래스 없음" in ok
+    gone = df[~((df["class_name"] == "성충_응애") & (df["split"] == "test"))]
+    text = summarize(gone, "photo_stratified")
+    assert "⚠ 빠진 클래스" in text and "성충_응애" in text
+
+
+def _write_records(root):
+    rows = []
+    for p in range(10):
+        for cls in CLASSES:
+            rows.append({"crop_path": f"crops/{cls}/P{p}.jpg", "class_name": cls,
+                         "photo_id": f"P{p}", "colony_id": f"{p % 5:03d}"})
+    (root / "splits").mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows).to_csv(root / "splits" / "crop_records.csv", index=False)
+
+
+def test_main_refuses_resplit_unless_force(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("BEE_DATA_DIR", str(tmp_path))
+    _write_records(tmp_path)
+    assert split.main([]) == 0
+    first = (tmp_path / "splits" / "test.csv").read_text(encoding="utf-8")
+    assert split.main(["--seed", "7"]) == 1
+    assert "--force" in capsys.readouterr().err
+    assert (tmp_path / "splits" / "test.csv").read_text(encoding="utf-8") == first  # 그대로
+    assert split.main(["--seed", "7", "--force"]) == 0
