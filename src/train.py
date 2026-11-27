@@ -66,6 +66,12 @@ def train_one_epoch(model, loader, criterion, optimizer) -> float:
     return total / max(n, 1)
 
 
+def disease_classes_present(y_true: list[int], class_names: list[str] = CLASSES) -> list[str]:
+    """질병 재현율 평균에 실제로 들어가는 질병 클래스 이름들(정답에 한 번이라도 나온 질병)."""
+    seen = set(y_true)
+    return [n for i, n in enumerate(class_names) if not n.endswith("_정상") and i in seen]
+
+
 def disease_recall_mean(y_true: list[int], y_pred: list[int], class_names: list[str] = CLASSES) -> float:
     """질병 클래스마다 '실제 그 질병인 것 중 맞힌 비율(재현율)'을 구해 평균 낸다.
 
@@ -174,6 +180,9 @@ def main(argv: list[str] | None = None) -> int:
     current_phase = None
     epochs_run = start_epoch  # 지금까지 끝낸 epoch 수(이어하기면 이전 학습분 포함)
     print(f"train {len(train_ds)}개, val {len(val_ds)}개, 총 {total_epochs} epoch")
+    n_dis = len(disease_classes_present(val_ds.labels))
+    print(f"val 질병 재현율 평균에 들어가는 질병 클래스: {n_dis}개 (질병은 모두 5개)"
+          + ("" if n_dis == 5 else " ⚠ 빠진 질병이 있어 평균이 왜곡될 수 있습니다"))
 
     with open(log_path, "a" if append_log else "w", newline="", encoding="utf-8") as lf:
         log = csv.writer(lf)

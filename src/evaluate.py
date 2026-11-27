@@ -20,7 +20,7 @@ from torch.utils.data import DataLoader
 
 from src.config import CLASSES, get_paths
 from src.dataset import BeeCropDataset, build_transforms
-from src.train import MODEL_NAME, append_scoreboard, disease_recall_mean, load_trained_model
+from src.train import MODEL_NAME, append_scoreboard, disease_classes_present, disease_recall_mean, load_trained_model
 
 
 def compute_metrics(y_true: list[int], y_pred: list[int], class_names: list[str] = CLASSES) -> dict:
@@ -90,22 +90,29 @@ def main(argv: list[str] | None = None) -> int:
             y_pred += model(x).argmax(1).tolist()
     metrics = compute_metrics(ds.labels, y_pred)
 
-    metrics_path.write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")
-    pd.DataFrame(metrics["per_class"]).to_csv(paths.reports / "test_per_class.csv", index=False, encoding="utf-8-sig")
-    pd.DataFrame(metrics["confusion_matrix"], index=CLASSES, columns=CLASSES).to_csv(
-        paths.reports / "confusion_matrix.csv", encoding="utf-8-sig")
-    save_confusion_png(metrics["confusion_matrix"], CLASSES, paths.reports / "confusion_matrix.png")
+    # 1) 결과를 먼저 화면에 보여 준다
+    n_dis = len(disease_classes_present(ds.labels))
+    print(f"test {len(ds)}개 | 질병 재현율 평균 {metrics['disease_recall']:.4f} | "
+          f"정확도 {metrics['accuracy']:.4f} | macro F1 {metrics['macro_f1']:.4f}")
+    print(f"  (질병 재현율 평균에 들어간 질병 클래스: {n_dis}개 / 질병 5개)")
+    for row in metrics["per_class"]:
+        print(f"  {row['class']:<20} 정밀도 {row['precision']:.3f} 재현율 {row['recall']:.3f} "
+              f"F1 {row['f1']:.3f} (n={row['support']})")
+    # 2) scoreboard, CSV, 그림 순서로 저장한다
     append_scoreboard(paths.root / "scoreboard.csv", {
         "stage": "test", "model": MODEL_NAME, "input_size": input_size,
         "accuracy": f"{metrics['accuracy']:.4f}", "macro_f1": f"{metrics['macro_f1']:.4f}",
         "disease_recall": f"{metrics['disease_recall']:.4f}", "note": f"최종 판정, test {len(ds)}개",
     })
-
-    print(f"test {len(ds)}개 | 질병 재현율 평균 {metrics['disease_recall']:.4f} | "
-          f"정확도 {metrics['accuracy']:.4f} | macro F1 {metrics['macro_f1']:.4f}")
-    for row in metrics["per_class"]:
-        print(f"  {row['class']:<20} 정밀도 {row['precision']:.3f} 재현율 {row['recall']:.3f} "
-              f"F1 {row['f1']:.3f} (n={row['support']})")
+    pd.DataFrame(metrics["per_class"]).to_csv(paths.reports / "test_per_class.csv", index=False, encoding="utf-8-sig")
+    pd.DataFrame(metrics["confusion_matrix"], index=CLASSES, columns=CLASSES).to_csv(
+        paths.reports / "confusion_matrix.csv", encoding="utf-8-sig")
+    try:
+        save_confusion_png(metrics["confusion_matrix"], CLASSES, paths.reports / "confusion_matrix.png")
+    except Exception as e:  # noqa: BLE001 - 그림은 덤이라 실패해도 결과는 남긴다
+        print(f"[경고] 혼동행렬 그림을 저장하지 못했습니다: {e!r}", file=sys.stderr)
+    # 3) '평가 끝' 표시(잠금)는 모든 결과를 저장한 뒤 맨 마지막에 쓴다
+    metrics_path.write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
 
 

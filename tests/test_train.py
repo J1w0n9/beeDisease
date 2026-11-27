@@ -87,3 +87,9 @@ def test_main_trains_saves_resumes_and_never_opens_test(fake_crops):
 def test_main_without_splits_returns_1(tmp_path, monkeypatch):
     monkeypatch.setenv("BEE_DATA_DIR", str(tmp_path))
     assert train.main(FAST) == 1
+
+
+def test_disease_classes_present_counts_only_seen_diseases():
+    names = ["유충_정상", "유충_응애", "성충_정상", "성충_응애"]
+    assert train.disease_classes_present([0, 1, 1, 2], names) == ["유충_응애"]
+    assert train.disease_classes_present([0, 2], names) == []

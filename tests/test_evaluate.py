@@ -49,3 +49,32 @@ def test_main_writes_reports_once(fake_crops):
 
 def test_main_without_model_returns_1(fake_crops):
     assert evaluate.main([]) == 1
+
+
+def test_main_png_failure_still_writes_lock(fake_crops, monkeypatch, capsys):
+    _save_random_checkpoint(fake_crops)
+
+    def boom(*a, **k):
+        raise RuntimeError("font missing")
+
+    monkeypatch.setattr(evaluate, "save_confusion_png", boom)
+    assert evaluate.main(["--batch-size", "8"]) == 0
+    assert (fake_crops / "reports" / "test_metrics.json").exists()
+    assert not (fake_crops / "reports" / "confusion_matrix.png").exists()
+    out = capsys.readouterr()
+    assert "경고" in out.out + out.err
+    assert "질병 클래스" in out.out  # 평균에 들어간 질병 클래스 수
+
+
+def test_main_lock_not_written_if_scoreboard_fails(fake_crops, monkeypatch):
+    _save_random_checkpoint(fake_crops)
+
+    def boom(*a, **k):
+        raise OSError("scoreboard locked")
+
+    monkeypatch.setattr(evaluate, "append_scoreboard", boom)
+    try:
+        evaluate.main(["--batch-size", "8"])
+    except OSError:
+        pass
+    assert not (fake_crops / "reports" / "test_metrics.json").exists()  # 잠금은 맨 마지막에
