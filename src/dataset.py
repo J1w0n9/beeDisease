@@ -25,6 +25,11 @@ class PadToSquare:
 
 
 def build_transforms(train: bool, size: int = INPUT_SIZE) -> T.Compose:
+    """이미지를 모델 입력으로 바꾸는 순서를 만든다.
+
+    공통: 정사각형 만들기 -> 크기 맞추기 -> 숫자 텐서로 -> ImageNet 평균/표준편차로 정규화.
+    train일 때만 뒤집기·회전·밝기 조절을 넣어, 같은 사진을 조금씩 다르게 보여 주며 공부시킨다.
+    """
     ops: list = [PadToSquare(), T.Resize((size, size))]
     if train:
         ops += [
@@ -41,11 +46,12 @@ class BeeCropDataset(Dataset):
     """한 세트의 CSV(예: splits/train.csv)에 적힌 crop 이미지와 정답 번호를 하나씩 꺼내 준다."""
 
     def __init__(self, csv_path: Path, data_root: Path, transform=None, limit: int | None = None):
-        df = pd.read_csv(csv_path, dtype=str)
+        df = pd.read_csv(csv_path, dtype=str)  # 모든 열을 글자로 읽는다(번호가 숫자로 바뀌지 않게)
         if limit is not None and limit < len(df):
             # 연기 테스트용: 일부만 무작위로 뽑는다(항상 같은 결과가 나오게 42로 고정)
             df = df.sample(n=limit, random_state=42).reset_index(drop=True)
         self.data_root = Path(data_root)
+        # 이미지 경로 목록과 정답 번호 목록(같은 순서)
         self.paths: list[str] = df["crop_path"].tolist()
         self.labels: list[int] = [CLASS_TO_IDX[c] for c in df["class_name"]]
         self.transform = transform
@@ -54,6 +60,7 @@ class BeeCropDataset(Dataset):
         return len(self.paths)
 
     def __getitem__(self, i: int):
+        """i번째 (이미지 텐서, 정답 번호)를 돌려준다. 이미지는 이때 파일에서 읽는다."""
         with Image.open(self.data_root / self.paths[i]) as im:
             img = im.convert("RGB")
         x = self.transform(img) if self.transform is not None else T.functional.to_tensor(img)
