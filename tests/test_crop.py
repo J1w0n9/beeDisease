@@ -127,6 +127,16 @@ def test_run_crop_writes_crops_records_and_skips(tmp_path):
     assert reasons == ["bad_json", "no_image", "small_box"]
 
 
+def test_run_crop_custom_size(tmp_path):
+    # --crop-size 224 로 자르면 저장된 crop 이 모두 224×224 여야 한다
+    label_zip, image_zip = _make_zips(tmp_path)
+    root = tmp_path / "data"
+    run_crop(label_zip, image_zip, root, size=224)
+    for r in _read_csv(root / "splits" / "crop_records.csv"):
+        with Image.open(root / r["crop_path"]) as im:
+            assert im.size == (224, 224)
+
+
 def test_run_crop_resume_does_not_duplicate(tmp_path):
     label_zip, image_zip = _make_zips(tmp_path)
     root = tmp_path / "data"

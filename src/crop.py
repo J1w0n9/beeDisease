@@ -141,8 +141,12 @@ def _disk_is_low(root: Path) -> bool:
     return False
 
 
-def run_crop(label_zip: Path, image_zip: Path, data_root: Path, limit: int | None = None) -> CropStats:
-    """라벨 zip과 이미지 zip을 함께 읽어 crop을 저장한다. 중간에 멈춰도 이어서 할 수 있다."""
+def run_crop(label_zip: Path, image_zip: Path, data_root: Path, limit: int | None = None,
+             size: int = CROP_SIZE) -> CropStats:
+    """라벨 zip과 이미지 zip을 함께 읽어 crop을 저장한다. 중간에 멈춰도 이어서 할 수 있다.
+
+    size: 저장할 정사각형 crop 한 변의 길이(px). 크게 자를수록 작은 증상이 선명하게 남는다.
+    """
     paths = get_paths(data_root).ensure()
     for cls in CLASSES:
         (paths.crops / cls).mkdir(exist_ok=True)
@@ -218,7 +222,7 @@ def run_crop(label_zip: Path, image_zip: Path, data_root: Path, limit: int | Non
 
             # 박스마다 잘라서 저장하고 목록에 적는다
             for i, box in enumerate(rec.boxes):
-                patch = crop_box(img, box)
+                patch = crop_box(img, box, size=size)
                 if patch is None:
                     skip(label_name, rec.photo_id, "small_box", f"{box.x1:.0f},{box.y1:.0f},{box.x2:.0f},{box.y2:.0f}")
                     continue
@@ -237,12 +241,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--label-zip", type=Path, default=paths.raw / "VL.zip")
     ap.add_argument("--image-zip", type=Path, default=paths.raw / "VS.zip")
     ap.add_argument("--limit", type=int, default=None, help="처리할 사진 수(연기 테스트용)")
+    ap.add_argument("--crop-size", type=int, default=CROP_SIZE,
+                    help=f"crop 한 변의 길이(px, 기본 {CROP_SIZE}). 다른 크기는 BEE_DATA_DIR로 폴더를 나눠 쓰세요")
     args = ap.parse_args(argv)
     for z in (args.label_zip, args.image_zip):
         if not z.exists():
             print(f"[오류] {z} 이(가) 없습니다. 먼저 python -m src.download 를 실행하세요.", file=sys.stderr)
             return 1
-    stats = run_crop(args.label_zip, args.image_zip, paths.root, args.limit)
+    stats = run_crop(args.label_zip, args.image_zip, paths.root, args.limit, size=args.crop_size)
     print(f"[완료] 사진 {stats.photos}장 처리, crop {stats.crops}개 저장, 건너뜀 {stats.skipped}건")
     print(f"       목록: {paths.splits / 'crop_records.csv'} / 건너뜀: {paths.reports / 'crop_skipped.csv'}")
     return 0
