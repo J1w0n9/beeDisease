@@ -149,8 +149,13 @@ class HumanRuleClassifier(BaseEstimator, ClassifierMixin):
 
 
 def main(argv: list[str] | None = None) -> int:
+    import argparse
+
     from src.classic import score  # 같은 채점 함수를 쓴다
 
+    ap = argparse.ArgumentParser(description="사람 규칙 기준선: train에서 기준값을 정하고 val로 채점한다")
+    ap.add_argument("--thresholds-only", action="store_true", help="기준값만 보여 주고 val 채점은 하지 않는다")
+    args = ap.parse_args(argv)
     paths = get_paths()
     feat_dir = paths.root / "features"
     print("규칙 특징 재는 중 (처음 한 번만 오래 걸림)...", flush=True)
@@ -158,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     model = Pipeline([("rule", HumanRuleClassifier())]).fit(X_tr, y_tr)  # 기준값은 train에서만
     rule = model.named_steps["rule"]
     print("[train에서 정한 기준값]\n" + rule.describe(), flush=True)
-    if argv and "--thresholds-only" in argv:
+    if args.thresholds_only:
         return 0
 
     X_va, y_va = build_rule_features(paths.splits / "val.csv", paths.root, feat_dir / "rule_val.npz")
