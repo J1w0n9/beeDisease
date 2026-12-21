@@ -40,7 +40,7 @@ py -3.11 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-설치가 잘 됐는지 테스트로 확인합니다. 67개가 모두 통과하면 정상입니다.
+설치가 잘 됐는지 테스트로 확인합니다. 76개가 모두 통과하면 정상입니다.
 
 ```powershell
 .venv\Scripts\python -m pytest -q
@@ -162,21 +162,83 @@ $env:BEE_DATA_DIR = "$PWD\data\size224"
 
 - 결과는 `data\size224\` 아래에 따로 쌓입니다.
 - 224px 학습은 epoch당 약 30분 걸립니다(112px의 약 4배). 노트북은 충전기에 꽂아 둡니다.
+- 224px 결과는 `data\size224\scoreboard.csv`에 따로 기록됩니다. 한 순위표에서 비교하려면 그 줄을 `data\scoreboard.csv`에 붙입니다. 제목 줄은 빼고 붙입니다.
 
-## 6. 지금까지 결과 (val 세트)
+```powershell
+Get-Content data\size224\scoreboard.csv -Encoding utf8 | Select-Object -Skip 1 | Add-Content data\scoreboard.csv -Encoding utf8
+```
+
+## 6. 기준선·다른 모델과 비교
+
+CNN과 비교할 기준선 2개와 고전 모델 2개를 학습합니다. 128px crop의 train·val만 쓰고, 결과는 `data\scoreboard.csv`에 한 줄씩 추가됩니다.
+
+> 5단계에서 `BEE_DATA_DIR`를 바꿨다면, 같은 창에서 먼저 아래 명령으로 지웁니다. 그래야 `data\` 폴더를 씁니다.
+
+```powershell
+Remove-Item Env:BEE_DATA_DIR -ErrorAction SilentlyContinue
+```
+
+```powershell
+.venv\Scripts\python -m src.classic
+```
+
+```powershell
+.venv\Scripts\python -m src.human_rule
+```
+
+**`src.classic`이 만드는 모델 3개**
+
+사진을 색 히스토그램 96개로 바꿔 씁니다. R·G·B·색상·채도·밝기 6가지 기준을 각각 16칸으로 나눈 비율입니다.
+- `baseline_most_frequent`: 기준선. train에서 가장 많은 클래스만 계속 찍습니다.
+- `hist_logreg`: 로지스틱 회귀
+- `hist_random_forest`: 랜덤 포레스트, 나무 200그루
+
+**`src.human_rule`이 만드는 사람 규칙 기준선**
+- 길쭉함으로 성충과 유충을 나누고, 붉은 갈색·갈색·어두운 픽셀 비율로 질병을 고릅니다.
+- 기준값은 train에서 "그 클래스 평균"과 "나머지 평균"의 중간값입니다.
+- 기준값만 먼저 보려면 `--thresholds-only`를 붙입니다.
+
+처음 실행할 때 사진 6만 2천 장의 특징을 재느라 몇 분 걸립니다. 결과는 `data\features\`에 저장되어, 다음부터는 빠릅니다. 클래스별 결과는 `data\reports\classic_val_report.txt`와 `human_rule_val_report.txt`에 저장됩니다.
+
+## 7. 보고서 그림 만들기
+
+필수 그림 5개를 `figures\`에 만듭니다. 6단계와 224px 학습(5단계)이 끝나 있어야 합니다.
+
+```powershell
+.venv\Scripts\python -m src.figures
+```
+
+| 파일 | 그림 |
+|---|---|
+| `fig1_class_counts.png` | 탐색 그래프 ①: 클래스별 crop 개수 |
+| `fig2_rule_features.png` | 탐색 그래프 ②: 클래스별 길쭉함·색 비율 분포 (train) |
+| `fig3_scoreboard.png` | 순위표 막대그래프 (val) |
+| `fig4_overfitting.png` | 과적합 그래프: 랜덤 포레스트 나무 깊이만 바꿈 |
+| `fig5_confusion_val.png` | 혼동 행렬: CNN 224px (val) |
+
+- 숫자는 `figures\scoreboard_val.csv`, `figures\overfitting_rf_depth.csv`에도 저장됩니다.
+- 이 명령은 test.csv를 열지 않습니다. 그래서 혼동 행렬도 val 결과입니다. 최종 판정 뒤에는 `src.evaluate`가 만드는 test 혼동 행렬(`data\reports\`)로 바꿔 넣습니다.
+
+## 8. 지금까지 결과 (val 세트)
 
 같은 train/val 사진으로 비교했습니다. test는 아직 쓰지 않았습니다.
 
-| 입력 크기 | 질병 재현율 평균 | 정확도 | macro F1 | 최고 epoch |
-|---|---|---|---|---|
-| 112px | 0.887 | 0.894 | 0.798 | 5 |
-| 224px | **0.918** | **0.921** | **0.822** | 4 |
+| 순위 | 모델 | 입력 | 질병 재현율 평균 | 정확도 | macro F1 |
+|---|---|---|---|---|---|
+| 1 | CNN (MobileNetV3-Small) | 224px 사진 | **0.918** | 0.921 | **0.822** |
+| 2 | CNN (MobileNetV3-Small) | 112px 사진 | 0.887 | 0.894 | 0.798 |
+| 3 | 로지스틱 회귀 | 색 히스토그램 | 0.764 | 0.772 | 0.676 |
+| 4 | 랜덤 포레스트 | 색 히스토그램 | 0.727 | **0.927** | 0.800 |
+| 5 | 기준선: 사람 규칙 | 길쭉함·색 비율 | 0.206 | 0.234 | 0.162 |
+| 6 | 기준선: 가장 많은 클래스만 | 없음 | 0.000 | 0.367 | 0.077 |
 
+- 정확도만 보면 랜덤 포레스트가 1등입니다. 하지만 성충_응애를 9%밖에 찾지 못해서, 1순위 지표로는 4등입니다.
+- 랜덤 포레스트는 나무 깊이를 10으로 제한하면 val 질병 재현율이 0.792까지 오릅니다. 깊이 제한이 없으면 train 0.999, val 0.724로 과적합입니다(그림 4).
 - **가장 큰 약점은 성충_응애 오경보입니다.** 224px 모델은 진짜 응애의 83%를 찾지만, 정상 성충 1,070마리도 응애로 판정합니다(정밀도 0.083). train에 성충_응애가 345개뿐인 것도 원인입니다.
 - 유충_부저병을 유충_석고병으로 헷갈리는 경우도 있습니다(val에서 500개).
 - 한계: 벌통 단위로 나누지 못했기 때문에, 같은 벌통에서 연속으로 찍은 사진이 train과 val/test에 함께 들어갈 수 있습니다. 그래서 점수가 실제보다 좋게 나올 수 있습니다.
 
-## 7. 폴더 구조
+## 9. 폴더 구조
 
 ```
 beeDisease/
@@ -193,15 +255,20 @@ beeDisease/
     train.py         학습
     evaluate.py      test 평가 (최종 판정 때 한 번)
     predict.py       새 사진 예측
+    classic.py       기준선 + 색 히스토그램 모델 (로지스틱 회귀, 랜덤 포레스트)
+    human_rule.py    사람 규칙 기준선
+    figures.py       보고서 필수 그림 5개
   tests/             pytest 단위 테스트
+  figures/           보고서 그림 (PNG)과 그 숫자 (CSV)
   data/              ← git에 올라가지 않음 (용량이 큼)
     raw/             VL.zip, VS.zip
     crops/           잘라낸 128px 사진
     splits/          train/val/test/unused.csv
     models/          best.pt, last.pt
+    features/        색 히스토그램·규칙 특징 저장본
     reports/         학습 로그, 분할 요약, 평가 결과
     scoreboard.csv   모델 결과 순위표
     size224/         224px로 다시 한 결과 (같은 구조)
 ```
 
-`data\`는 `.gitignore`에 있어서 저장소에 없습니다. 위 3~5단계를 따라 하면 직접 만들 수 있습니다. 시드가 42로 고정되어 있어서 분할은 똑같이 나옵니다. 학습 점수는 CPU 연산 순서 차이 때문에 소수 둘째 자리 정도까지 조금 다를 수 있습니다.
+`data\`는 `.gitignore`에 있어서 저장소에 없습니다. 위 3~7단계를 따라 하면 직접 만들 수 있습니다. 시드가 42로 고정되어 있어서 분할은 똑같이 나옵니다. 학습 점수는 CPU 연산 순서 차이 때문에 소수 둘째 자리 정도까지 조금 다를 수 있습니다.
