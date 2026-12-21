@@ -40,7 +40,7 @@ py -3.11 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-설치가 잘 됐는지 테스트로 확인합니다. 76개가 모두 통과하면 정상입니다.
+설치가 잘 됐는지 테스트로 확인합니다. 79개가 모두 통과하면 정상입니다.
 
 ```powershell
 .venv\Scripts\python -m pytest -q
@@ -219,6 +219,21 @@ Remove-Item Env:BEE_DATA_DIR -ErrorAction SilentlyContinue
 - 숫자는 `figures\scoreboard_val.csv`, `figures\overfitting_rf_depth.csv`에도 저장됩니다.
 - 이 명령은 test.csv를 열지 않습니다. 그래서 혼동 행렬도 val 결과입니다. 최종 판정 뒤에는 `src.evaluate`가 만드는 test 혼동 행렬(`data\reports\`)로 바꿔 넣습니다.
 
+**4차시 해석 그림** (임계값, 모델이 본 곳, 특성 중요도)
+
+```powershell
+.venv\Scripts\python -m src.interpret
+```
+
+| 파일 | 그림 |
+|---|---|
+| `fig6_threshold.png` | 임계값을 옮길 때 정밀도·재현율: (가) 질병인가? (나) 성충_응애인가? |
+| `fig7_gradcam.png` | Grad-CAM: CNN 224px가 사진의 어디를 보고 판단했나 |
+| `fig8_rf_importance.png` | 랜덤 포레스트 특성 중요도 상위 15칸 |
+
+- 숫자는 `figures\threshold_disease.csv`, `threshold_adult_mite.csv`, `rf_importance.csv`에 저장됩니다.
+- Grad-CAM은 새 라이브러리 없이 PyTorch로 직접 구현했습니다.
+
 ## 8. 지금까지 결과 (val 세트)
 
 같은 train/val 사진으로 비교했습니다. test는 아직 쓰지 않았습니다.
@@ -258,6 +273,7 @@ beeDisease/
     classic.py       기준선 + 색 히스토그램 모델 (로지스틱 회귀, 랜덤 포레스트)
     human_rule.py    사람 규칙 기준선
     figures.py       보고서 필수 그림 5개
+    interpret.py     임계값·Grad-CAM·특성 중요도 그림 (4차시)
   tests/             pytest 단위 테스트
   figures/           보고서 그림 (PNG)과 그 숫자 (CSV)
   data/              ← git에 올라가지 않음 (용량이 큼)
