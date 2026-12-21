@@ -40,7 +40,7 @@ py -3.11 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-설치가 잘 됐는지 테스트로 확인합니다. 79개가 모두 통과하면 정상입니다.
+설치가 잘 됐는지 테스트로 확인합니다. 81개가 모두 통과하면 정상입니다.
 
 ```powershell
 .venv\Scripts\python -m pytest -q
@@ -128,6 +128,12 @@ AI Hub 데이터셋 71667에서 **Validation 묶음 두 파일만** 받습니다
 
 - test 세트는 최종 판정 때 한 번만 씁니다. 한 번 실행하면 `data\reports\test_metrics.json`이 생기고, 다시 실행하려면 `--force`가 필요합니다.
 - 출력은 질병 재현율 평균, 정확도, macro F1, 클래스별 정밀도·재현율, 혼동 행렬(CSV·PNG)입니다. `scoreboard.csv`에 test 결과가 한 줄 추가됩니다.
+- 224px 모델은 `$env:BEE_DATA_DIR = "$PWD\data\size224"`를 먼저 설정하고 실행합니다.
+- 평가 뒤 숫자 3개(test 개수, 정확도, 질병 재현율 평균)를 혼동 행렬 손셈으로 다시 계산하고, test 혼동 행렬 그림(`figures\fig5_confusion_test.png`)을 만듭니다. 모델을 다시 돌리지 않습니다.
+
+```powershell
+.venv\Scripts\python -m src.final_check
+```
 
 ### ⑤ 새 사진 예측
 
@@ -217,7 +223,7 @@ Remove-Item Env:BEE_DATA_DIR -ErrorAction SilentlyContinue
 | `fig5_confusion_val.png` | 혼동 행렬: CNN 224px (val) |
 
 - 숫자는 `figures\scoreboard_val.csv`, `figures\overfitting_rf_depth.csv`에도 저장됩니다.
-- 이 명령은 test.csv를 열지 않습니다. 그래서 혼동 행렬도 val 결과입니다. 최종 판정 뒤에는 `src.evaluate`가 만드는 test 혼동 행렬(`data\reports\`)로 바꿔 넣습니다.
+- 이 명령은 test.csv를 열지 않습니다. 그래서 `fig5_confusion_val.png`는 val 결과입니다. 최종 보고서에는 `src.final_check`가 만드는 `fig5_confusion_test.png`를 씁니다.
 
 **4차시 해석 그림** (임계값, 모델이 본 곳, 특성 중요도)
 
@@ -234,9 +240,21 @@ Remove-Item Env:BEE_DATA_DIR -ErrorAction SilentlyContinue
 - 숫자는 `figures\threshold_disease.csv`, `threshold_adult_mite.csv`, `rf_importance.csv`에 저장됩니다.
 - Grad-CAM은 새 라이브러리 없이 PyTorch로 직접 구현했습니다.
 
-## 8. 지금까지 결과 (val 세트)
+## 8. 결과
 
-같은 train/val 사진으로 비교했습니다. test는 아직 쓰지 않았습니다.
+**최종 판정 (test 세트 23,073개, 한 번만 평가)**: CNN 224px — 질병 재현율 평균 **0.913**, 정확도 0.913, macro F1 0.819. val(0.918 / 0.921 / 0.822)과 거의 같습니다.
+
+| 클래스 | test 재현율 | test 정밀도 |
+|---|---|---|
+| 유충_정상 | 0.987 | 0.992 |
+| 유충_응애 | 0.995 | 0.991 |
+| 유충_석고병 | 0.916 | 0.751 |
+| 유충_부저병 | 0.867 | 0.944 |
+| 성충_정상 | 0.817 | 0.991 |
+| 성충_응애 | 0.807 | 0.077 |
+| 성충_날개불구바이러스감염증 | 0.979 | 0.989 |
+
+**모델 비교 (val 세트)**: 같은 train/val 사진으로 비교했습니다.
 
 | 순위 | 모델 | 입력 | 질병 재현율 평균 | 정확도 | macro F1 |
 |---|---|---|---|---|---|
@@ -269,6 +287,7 @@ beeDisease/
     dataset.py       사진 불러오기·증강
     train.py         학습
     evaluate.py      test 평가 (최종 판정 때 한 번)
+    final_check.py   test 숫자 3개 검산·test 혼동 행렬 그림 (5차시)
     predict.py       새 사진 예측
     classic.py       기준선 + 색 히스토그램 모델 (로지스틱 회귀, 랜덤 포레스트)
     human_rule.py    사람 규칙 기준선
